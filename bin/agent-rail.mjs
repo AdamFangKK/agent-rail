@@ -6,6 +6,7 @@ import { parseArgs } from 'node:util';
 import { inspectAdapters, installAdapters, uninstallAdapters } from '../src/adapters.mjs';
 import { runAudit } from '../src/audit.mjs';
 import { initProject } from '../src/init.mjs';
+import { runScan } from '../src/scan.mjs';
 import { runVerify } from '../src/verify.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -21,6 +22,7 @@ Usage:
   agent-rail init [dir] [--force] [--no-ci]
   agent-rail verify [dir] [--quick]
   agent-rail audit [dir] [--json] [--include-tests] [--shard-size 30]
+  agent-rail scan [dir] [--json] [--strict] [--engines semgrep,gitleaks,...] [--semgrep-config auto] [--include-tests]
 
 Examples:
   npx agent-rail install            # Auto-detect installed AI agents and sync global constitution
@@ -28,6 +30,7 @@ Examples:
   npx agent-rail init               # Auto-detect stacks in cwd -> AGENTS.md + agent-rail.json + CI
   npx agent-rail verify --quick     # Run fast deterministic checks
   npx agent-rail audit              # 100% file coverage manifest & disjoint shards
+  npx agent-rail scan               # 100% coverage ledger + AST/SAST engines (Semgrep/Gitleaks/Ruff/go vet...)
 `);
 }
 
@@ -46,8 +49,11 @@ try {
       'no-ci': { type: 'boolean', default: false },
       quick: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
+      strict: { type: 'boolean', default: false },
       'include-tests': { type: 'boolean', default: false },
       tools: { type: 'string' },
+      engines: { type: 'string' },
+      'semgrep-config': { type: 'string' },
       lang: { type: 'string', default: 'en' },
       'shard-size': { type: 'string' },
     },
@@ -193,6 +199,58 @@ try {
           console.log(`  - ${String(f.loc).padStart(5)}L [${f.lang}] ${f.path}`);
         }
       }
+      break;
+    }
+    case 'scan': {
+      const dir = positional[0] || process.cwd();
+      let engines = null;
+      if (flags.engines !== undefined) {
+        engines = flags.engines.split(',').map((s) => s.trim()).filter(Boolean);
+        if (engines.length === 0) {
+          throw new Error('--engines requires at least one engine id (e.g. --engines semgrep,gitleaks,ruff)');
+        }
+      }
+      const res = runScan(dir, {
+        engines,
+        includeTests: flags['include-tests'],
+        semgrepConfig: flags['semgrep-config'] || 'auto',
+      });
+      const failed =
+        res.summary.withFindings > 0 ||
+        res.summary.errors > 0 ||
+        (flags.strict && res.summary.missingTools > 0);
+      if (flags.json) {
+        console.log(JSON.stringify(res, null, 2));
+        process.exitCode = failed ? 1 : 0;
+        break;
+      }
+      console.log(`agent-rail scan | cwd=${res.cwd}`);
+      console.log(
+        `Coverage [${res.source}]: Scanned=${res.coverage.scanned} + Excluded=${res.coverage.excluded} === Total=${res.coverage.total} (verified=${res.coverage.verified})`
+      );
+      console.log('AST/SAST Engines:');
+      for (const e of res.engines) {
+        if (e.status === 'MISSING_TOOL') {
+          console.log(`  [MISSING_TOOL] ${e.id.padEnd(12)} ${e.label} -> install: ${e.installHint}`);
+        } else if (e.status === 'ERROR') {
+          console.log(`  [ERROR]        ${e.id.padEnd(12)} (${e.durationMs}ms) ${e.error}`);
+        } else {
+          console.log(`  [${e.status.padEnd(8)}]     ${e.id.padEnd(12)} findings=${e.findingsCount} (${e.durationMs}ms)`);
+        }
+      }
+      if (res.findings.length > 0) {
+        console.log(`Findings (${res.findings.length}, HIGH=${res.summary.bySeverity.HIGH}, MEDIUM=${res.summary.bySeverity.MEDIUM}, LOW=${res.summary.bySeverity.LOW}):`);
+        for (const f of res.findings.slice(0, 50)) {
+          console.log(`  - [${f.severity}] (${f.engine}:${f.ruleId}) ${f.file}:${f.line} — ${f.message}`);
+        }
+        if (res.findings.length > 50) {
+          console.log(`  ... and ${res.findings.length - 50} more (use --json for full list)`);
+        }
+      }
+      console.log(
+        `Summary: engines=${res.summary.totalEngines} (pass=${res.summary.passed}, findings=${res.summary.withFindings}, missing=${res.summary.missingTools}, errors=${res.summary.errors}), totalFindings=${res.summary.totalFindings}`
+      );
+      process.exitCode = failed ? 1 : 0;
       break;
     }
     default:

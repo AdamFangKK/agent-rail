@@ -18,6 +18,7 @@
     "test": "node --test",
     "verify": "node bin/agent-rail.mjs verify",
     "audit": "node bin/agent-rail.mjs audit",
+    "scan": "node bin/agent-rail.mjs scan",
     "bench": "node benchmarks/cli-bench.mjs"
   },
   "keywords": [
