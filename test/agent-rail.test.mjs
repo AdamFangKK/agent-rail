@@ -193,6 +193,49 @@ test('verify & CLI: surfaces invalid config, spawn errors, and supports space-se
 
   const emptyTool = spawnSync(process.execPath, [BIN_PATH, 'uninstall', '--tools', ''], { encoding: 'utf8' });
   assert.notEqual(emptyTool.status, 0, 'empty --tools must fail instead of targeting all tools');
+
+  // Compact-by-default token hygiene: noisy passing checks must NOT dump hundreds of lines to stdout unless --verbose
+  fs.writeFileSync(
+    path.join(repo, 'agent-rail.json'),
+    JSON.stringify({
+      version: 1,
+      checks: [
+        {
+          name: 'noisy-pass',
+          cmd: `"${process.execPath}" -e "for(let i=0;i<300;i++) console.log('PASS_LINE_' + i)"`,
+          quick: true,
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const quietPass = spawnSync(process.execPath, [BIN_PATH, 'verify', repo], { encoding: 'utf8' });
+  assert.equal(quietPass.status, 0);
+  assert.ok(!quietPass.stdout.includes('PASS_LINE_150'), 'default verify must suppress noisy passing logs to save tokens');
+  assert.match(quietPass.stdout, /\[PASS\] noisy-pass/);
+
+  const verbosePass = spawnSync(process.execPath, [BIN_PATH, 'verify', repo, '--verbose'], { encoding: 'utf8' });
+  assert.equal(verbosePass.status, 0);
+  assert.ok(verbosePass.stdout.includes('PASS_LINE_150'), '--verbose must stream full passing logs when requested');
+
+  // Failing check must still surface diagnostic stderr/stdout automatically even without --verbose
+  fs.writeFileSync(
+    path.join(repo, 'agent-rail.json'),
+    JSON.stringify({
+      version: 1,
+      checks: [
+        {
+          name: 'loud-fail',
+          cmd: `"${process.execPath}" -e "console.error('ROOT_CAUSE_ASSERTION_42'); process.exit(1)"`,
+          quick: true,
+        },
+      ],
+    }),
+    'utf8'
+  );
+  const compactFail = spawnSync(process.execPath, [BIN_PATH, 'verify', repo], { encoding: 'utf8' });
+  assert.notEqual(compactFail.status, 0);
+  assert.match(compactFail.stderr, /ROOT_CAUSE_ASSERTION_42/, 'failing check must surface diagnostic failure output');
 });
 
 test('detector: supports hyphenated type-check, solution-style tsconfig references, and zero-config unittest Python repos', (t) => {

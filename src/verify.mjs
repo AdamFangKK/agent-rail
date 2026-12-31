@@ -29,7 +29,18 @@ function loadChecks(projectDir) {
   };
 }
 
-export function runVerify(projectDir, { quick = false, silent = false } = {}) {
+const MAX_FAIL_OUTPUT_CHARS = 8000;
+
+function formatFailureOutput(stdout, stderr) {
+  const combined = [stdout, stderr].filter(Boolean).join('\n').trim();
+  if (!combined) return '';
+  if (combined.length <= MAX_FAIL_OUTPUT_CHARS) return combined;
+  const head = combined.slice(0, 2000);
+  const tail = combined.slice(-5500);
+  return `${head}\n... [truncated ${combined.length - 7500} chars by agent-rail to save context tokens; re-run with --verbose for full log] ...\n${tail}`;
+}
+
+export function runVerify(projectDir, { quick = false, silent = false, verbose = false } = {}) {
   const rootAbs = path.resolve(projectDir);
   let rootStat;
   try {
@@ -50,18 +61,26 @@ export function runVerify(projectDir, { quick = false, silent = false } = {}) {
   for (const check of selected) {
     const workDir = path.resolve(rootAbs, check.cwd || '.');
     const started = Date.now();
-    if (!silent) {
+    if (!silent && verbose) {
       process.stdout.write(`\n[agent-rail] Running: ${check.name} -> ${check.cmd}\n`);
     }
     const res = spawnSync(check.cmd, {
       cwd: workDir,
       shell: true,
-      stdio: silent ? 'pipe' : 'inherit',
+      stdio: !silent && verbose ? 'inherit' : 'pipe',
+      encoding: 'utf8',
+      maxBuffer: 32 * 1024 * 1024,
       env: process.env,
     });
-    const durationMs = Date.now() - started;
+    const durationMs = Date.now();
+    const elapsedMs = durationMs - started;
     const errorMsg = res.error ? res.error.message : null;
     const ok = !res.error && res.status === 0;
+    if (!silent && !verbose && !ok) {
+      process.stderr.write(`\n[agent-rail] FAILED: ${check.name} -> ${check.cmd}\n`);
+      const snippet = formatFailureOutput(res.stdout, res.stderr);
+      if (snippet) process.stderr.write(`${snippet}\n`);
+    }
     if (errorMsg && !silent) {
       process.stderr.write(`[agent-rail] Spawn error for ${check.name}: ${errorMsg}\n`);
     }
@@ -74,7 +93,7 @@ export function runVerify(projectDir, { quick = false, silent = false } = {}) {
       ok,
       exitCode: res.status ?? 1,
       error: errorMsg,
-      durationMs,
+      durationMs: elapsedMs,
     });
   }
 
