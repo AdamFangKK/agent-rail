@@ -1,0 +1,39 @@
+{
+  "name": "agent-rail",
+  "version": "0.1.0",
+  "description": "Cross-platform, cross-agent, stack-adaptive guardrails, invariant verification, and 100% coverage audit CLI for AI-assisted software engineering.",
+  "type": "module",
+  "bin": {
+    "agent-rail": "./bin/agent-rail.mjs"
+  },
+  "files": [
+    "bin/",
+    "core/",
+    "src/",
+    "README.md",
+    "README.zh-CN.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "verify": "node bin/agent-rail.mjs verify",
+    "audit": "node bin/agent-rail.mjs audit"
+  },
+  "keywords": [
+    "ai",
+    "agent",
+    "guardrails",
+    "claude-code",
+    "codex",
+    "cursor",
+    "antigravity",
+    "agents-md",
+    "invariants",
+    "verification",
+    "audit"
+  ],
+  "license": "MIT",
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
