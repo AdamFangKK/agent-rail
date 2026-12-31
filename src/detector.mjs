@@ -7,6 +7,8 @@ const STACK_MARKERS = [
   'pyproject.toml',
   'requirements.txt',
   'setup.py',
+  'setup.cfg',
+  'pytest.ini',
   'Cargo.toml',
   'pom.xml',
   'build.gradle',
@@ -58,8 +60,17 @@ function buildNodeStack(relDir, absDir, rootAbs) {
 
   if (scripts.typecheck) {
     checks.push({ name: `typecheck (${relDir})`, cmd: `${runPrefix} typecheck`, cwd: relDir, quick: true });
+  } else if (scripts['type-check']) {
+    checks.push({ name: `type-check (${relDir})`, cmd: `${runPrefix} type-check`, cwd: relDir, quick: true });
   } else if (fs.existsSync(path.join(absDir, 'tsconfig.json'))) {
-    const tscCmd = pm === 'bun' ? 'bunx tsc --noEmit' : 'npx tsc --noEmit';
+    const tsconfig = readJsonSafe(path.join(absDir, 'tsconfig.json'));
+    const isSolutionRefs =
+      Array.isArray(tsconfig?.references) &&
+      tsconfig.references.length > 0 &&
+      Array.isArray(tsconfig?.files) &&
+      tsconfig.files.length === 0;
+    const tscFlags = isSolutionRefs ? 'tsc -b --noEmit' : 'tsc --noEmit';
+    const tscCmd = pm === 'bun' ? `bunx ${tscFlags}` : `npx ${tscFlags}`;
     checks.push({ name: `tsc (${relDir})`, cmd: tscCmd, cwd: relDir, quick: true });
   }
 
@@ -100,19 +111,48 @@ function buildGoStack(relDir, absDir) {
   };
 }
 
+function findPythonTestDir(absDir) {
+  for (const candidate of ['tests', 'test']) {
+    const testAbs = path.join(absDir, candidate);
+    try {
+      const entries = fs.readdirSync(testAbs, { withFileTypes: true });
+      if (entries.some((e) => e.isFile() && (/^test_.*\.py$/.test(e.name) || /_test\.py$/.test(e.name)))) {
+        return candidate;
+      }
+    } catch {
+      // ignore missing/unreadable test dir
+    }
+  }
+  return null;
+}
+
 function buildPythonStack(relDir, absDir) {
-  const hasPy =
+  const hasPyConfig =
     fs.existsSync(path.join(absDir, 'pyproject.toml')) ||
     fs.existsSync(path.join(absDir, 'requirements.txt')) ||
-    fs.existsSync(path.join(absDir, 'setup.py'));
-  if (!hasPy) return null;
+    fs.existsSync(path.join(absDir, 'setup.py')) ||
+    fs.existsSync(path.join(absDir, 'setup.cfg')) ||
+    fs.existsSync(path.join(absDir, 'pytest.ini'));
+  const pyTestDir = findPythonTestDir(absDir);
+  if (!hasPyConfig && !pyTestDir) return null;
+
+  const pyBin = process.platform === 'win32' ? 'python' : 'python3';
+  const check = hasPyConfig
+    ? { name: `pytest (${relDir})`, cmd: 'pytest', cwd: relDir, quick: true }
+    : {
+        name: `unittest (${relDir})`,
+        cmd: `${pyBin} -m unittest discover -s ${pyTestDir} -p "test_*.py"`,
+        cwd: relDir,
+        quick: true,
+      };
+
   return {
     id: 'python',
     label: 'Python',
     dir: relDir,
     invariantTool: 'hypothesis',
     deadCodeTool: 'ruff / vulture',
-    checks: [{ name: `pytest (${relDir})`, cmd: 'pytest', cwd: relDir, quick: true }],
+    checks: [check],
   };
 }
 
@@ -176,7 +216,7 @@ const SKIP_SUBDIRS = new Set([
 ]);
 
 function hasAnyStackMarker(dir) {
-  return STACK_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker)));
+  return STACK_MARKERS.some((marker) => fs.existsSync(path.join(dir, marker))) || Boolean(findPythonTestDir(dir));
 }
 
 /**

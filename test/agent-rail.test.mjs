@@ -193,3 +193,65 @@ test('verify & CLI: surfaces invalid config, spawn errors, and supports space-se
   const emptyTool = spawnSync(process.execPath, [BIN_PATH, 'uninstall', '--tools', ''], { encoding: 'utf8' });
   assert.notEqual(emptyTool.status, 0, 'empty --tools must fail instead of targeting all tools');
 });
+
+test('detector: supports hyphenated type-check, solution-style tsconfig references, and zero-config unittest Python repos', (t) => {
+  const repo = makeTempDir('agent-rail-dogfood-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  // 1. Vue app using hyphenated "type-check"
+  fs.mkdirSync(path.join(repo, 'admin'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'admin', 'package-lock.json'), '{}', 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'admin', 'package.json'),
+    JSON.stringify({
+      name: 'admin',
+      scripts: { 'type-check': 'vue-tsc --build', test: 'node --test', build: 'vite build' },
+    }),
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(repo, 'admin', 'tsconfig.json'),
+    JSON.stringify({ files: [], references: [{ path: './tsconfig.app.json' }] }),
+    'utf8'
+  );
+
+  // 2. Solution-style tsconfig without typecheck/type-check script -> must use tsc -b --noEmit (not 0-file tsc --noEmit)
+  fs.mkdirSync(path.join(repo, 'ref-only'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'ref-only', 'package.json'), JSON.stringify({ name: 'ref-only' }), 'utf8');
+  fs.writeFileSync(
+    path.join(repo, 'ref-only', 'tsconfig.json'),
+    JSON.stringify({ files: [], references: [{ path: './tsconfig.node.json' }] }),
+    'utf8'
+  );
+
+  // 3. Zero-config stdlib Python repository (no pyproject.toml / requirements.txt, only tests/test_*.py)
+  fs.mkdirSync(path.join(repo, 'lakehouse', 'tests'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, 'lakehouse', 'tests', 'test_smoke.py'),
+    'import unittest\nclass SmokeTest(unittest.TestCase):\n    def test_ok(self):\n        self.assertEqual(1 + 1, 2)\n',
+    'utf8'
+  );
+
+  const stacks = detectStacks(repo);
+  const adminStack = stacks.find((s) => s.dir === 'admin');
+  assert.ok(adminStack, 'admin stack must be detected');
+  assert.ok(
+    adminStack.checks.some((c) => c.cmd === 'npm run type-check' && c.quick === true),
+    'must prefer scripts["type-check"] over 0-file tsc --noEmit'
+  );
+
+  const refOnlyStack = stacks.find((s) => s.dir === 'ref-only');
+  assert.ok(refOnlyStack, 'ref-only stack must be detected');
+  assert.ok(
+    refOnlyStack.checks.some((c) => c.cmd === 'npx tsc -b --noEmit'),
+    'solution-style tsconfig with references and empty files[] must run tsc -b --noEmit'
+  );
+
+  const pyStack = stacks.find((s) => s.dir === 'lakehouse' && s.id === 'python');
+  assert.ok(pyStack, 'zero-config Python unittest repo must be detected');
+  assert.match(pyStack.checks[0].cmd, /unittest discover -s tests/);
+
+  const pyVerify = runVerify(path.join(repo, 'lakehouse'), { silent: true });
+  assert.equal(pyVerify.ok, true, 'stdlib unittest check must execute and pass without pytest installed');
+  assert.equal(pyVerify.passed, 1);
+});
