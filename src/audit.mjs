@@ -126,17 +126,25 @@ const LOCKFILES = new Set([
   'uv.lock',
 ]);
 
-const WALK_SKIP_DIRS = new Set([
+// Directories that are never application source at any nesting depth (non-git fs-walk fallback).
+const WALK_SKIP_ANYWHERE = new Set([
   '.git',
   'node_modules',
-  'dist',
-  'build',
-  'target',
-  'vendor',
   '.venv',
   'venv',
   '__pycache__',
   '.next',
+  '.nuxt',
+  '.svelte-kit',
+]);
+
+// Build/vendor output directories skipped only at repository root so nested source packages
+// like `pkg/build/compiler.go` are never silently dropped in non-git fs-walk mode.
+const WALK_SKIP_ROOT_ONLY = new Set([
+  'dist',
+  'build',
+  'target',
+  'vendor',
   'out',
 ]);
 
@@ -183,10 +191,45 @@ function listFiles(projectDir) {
       maxBuffer: 64 * 1024 * 1024,
       stdio: ['ignore', 'pipe', 'ignore'],
     });
+    const submoduleUntracked = [];
+    if (fs.existsSync(path.join(projectDir, '.gitmodules'))) {
+      try {
+        const subStatus = execFileSync('git', ['submodule', 'status', '--recursive'], {
+          cwd: projectDir,
+          encoding: 'utf8',
+          maxBuffer: 8 * 1024 * 1024,
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        for (const rawLine of subStatus.split(/\r?\n/)) {
+          if (!rawLine || rawLine.startsWith('-')) continue; // skip uninitialized submodules
+          const match = rawLine.match(/^[ +U][0-9a-f]+\s+(.+?)(?:\s+\(.+\))?$/);
+          if (!match) continue;
+          const subRel = match[1].replace(/\\/g, '/');
+          const subAbs = path.join(projectDir, subRel);
+          if (!fs.existsSync(subAbs)) continue;
+          try {
+            const subOthers = execFileSync('git', ['ls-files', '-z', '--others', '--exclude-standard'], {
+              cwd: subAbs,
+              encoding: 'utf8',
+              maxBuffer: 32 * 1024 * 1024,
+              stdio: ['ignore', 'pipe', 'ignore'],
+            });
+            for (const f of subOthers.split('\0')) {
+              if (f) submoduleUntracked.push(`${subRel}/${f.replace(/\\/g, '/')}`);
+            }
+          } catch {
+            // Ignore submodule errors if submodule gitdir is broken
+          }
+        }
+      } catch {
+        // Ignore if git submodule status fails
+      }
+    }
     const deduped = [
       ...new Set([
         ...tracked.split('\0').filter(Boolean),
         ...untracked.split('\0').filter(Boolean),
+        ...submoduleUntracked,
       ]),
     ];
     return { source: 'git-ls-files', files: deduped };
@@ -200,7 +243,8 @@ function listFiles(projectDir) {
         return;
       }
       for (const entry of entries) {
-        if (WALK_SKIP_DIRS.has(entry.name)) continue;
+        if (WALK_SKIP_ANYWHERE.has(entry.name)) continue;
+        if (!relPrefix && WALK_SKIP_ROOT_ONLY.has(entry.name)) continue;
         const nextAbs = path.join(abs, entry.name);
         const nextRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
         if (entry.isDirectory()) walk(nextAbs, nextRel);
@@ -229,27 +273,57 @@ function inspectFile(absPath) {
     return { kind: 'text', loc: 0 };
   }
 
-  // Binary guard on first 8KB before reading full file; handle EACCES/TOCTOU cleanly
+  // Binary guard on first 8KB before reading full file; handle UTF-16 BOM and EACCES/TOCTOU cleanly
   try {
     const probeLen = Math.min(8192, stat.size);
     const fd = fs.openSync(absPath, 'r');
     let firstLine = '';
+    let utf16Encoding = null;
     try {
       const probe = Buffer.allocUnsafe(probeLen);
       const bytesRead = fs.readSync(fd, probe, 0, probeLen, 0);
-      for (let i = 0; i < bytesRead; i++) {
-        if (probe[i] === 0) {
-          return { kind: 'binary-asset', loc: 0, firstLine: '' };
-        }
+      const isUtf32Le =
+        bytesRead >= 4 && probe[0] === 0xff && probe[1] === 0xfe && probe[2] === 0x00 && probe[3] === 0x00;
+      if (!isUtf32Le && bytesRead >= 2 && probe[0] === 0xff && probe[1] === 0xfe) {
+        utf16Encoding = 'utf16le';
+      } else if (bytesRead >= 2 && probe[0] === 0xfe && probe[1] === 0xff) {
+        utf16Encoding = 'utf16be';
       }
-      const nlIdx = probe.indexOf(10);
-      const end = nlIdx >= 0 && nlIdx < bytesRead ? nlIdx : Math.min(bytesRead, 256);
-      firstLine = probe.subarray(0, end).toString('utf8').trim();
+
+      if (!utf16Encoding) {
+        for (let i = 0; i < bytesRead; i++) {
+          if (probe[i] === 0) {
+            return { kind: 'binary-asset', loc: 0, firstLine: '' };
+          }
+        }
+        const nlIdx = probe.indexOf(10);
+        const end = nlIdx >= 0 && nlIdx < bytesRead ? nlIdx : Math.min(bytesRead, 256);
+        firstLine = probe.subarray(0, end).toString('utf8').trim();
+      }
     } finally {
       fs.closeSync(fd);
     }
 
     const buf = fs.readFileSync(absPath);
+    if (utf16Encoding) {
+      let body = buf.subarray(2);
+      if (body.length % 2 === 1) body = body.subarray(0, body.length - 1);
+      if (utf16Encoding === 'utf16be') {
+        body = Buffer.from(body);
+        body.swap16();
+      }
+      const text = body.toString('utf16le');
+      const nlIdx = text.indexOf('\n');
+      firstLine = (nlIdx >= 0 ? text.slice(0, nlIdx) : text.slice(0, 256)).trim();
+      if (text.length === 0) return { kind: 'text', loc: 0, firstLine };
+      let lines = 1;
+      for (let i = 0; i < text.length; i++) {
+        if (text.charCodeAt(i) === 10) lines++;
+      }
+      if (text.charCodeAt(text.length - 1) === 10) lines--;
+      return { kind: 'text', loc: lines, firstLine };
+    }
+
     let lines = 1;
     for (let i = 0; i < buf.length; i++) {
       if (buf[i] === 10) lines++;
@@ -266,7 +340,10 @@ function inspectFile(absPath) {
  * Computes a mathematically verified 100% coverage manifest:
  * Scanned + Excluded === Total (verified === true).
  */
-export function runAudit(projectDir, { maxFilesPerShard = 30, includeTests = false } = {}) {
+export function runAudit(
+  projectDir,
+  { maxFilesPerShard = 30, includeTests = false, includeScannedFiles = false } = {}
+) {
   const rootAbs = path.resolve(projectDir);
   let rootStat;
   try {
@@ -392,5 +469,6 @@ export function runAudit(projectDir, { maxFilesPerShard = 30, includeTests = fal
       items: shards,
     },
     topLargest,
+    ...(includeScannedFiles ? { scannedFiles: scanned } : {}),
   };
 }

@@ -9,6 +9,7 @@ import { inspectAdapters, installAdapters, uninstallAdapters } from '../src/adap
 import { runAudit } from '../src/audit.mjs';
 import { detectStacks } from '../src/detector.mjs';
 import { initProject } from '../src/init.mjs';
+import { runScan } from '../src/scan.mjs';
 import { runVerify } from '../src/verify.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -342,4 +343,151 @@ test('audit: scans git submodules, Dockerfile.*, infra yaml/conf, shebang script
   const withTestFiles = new Set(parsedWithTests.shards.items.flatMap((s) => s.files));
   assert.ok(withTestFiles.has('math_test.go'), '--include-tests must include test files in scanned shards');
   assert.equal(parsedWithTests.excludedByReason['test-file'], 0);
+});
+
+test('audit: handles UTF-16LE/BE BOM source files, untracked files inside submodules, and nested pkg/build in fs-walk', (t) => {
+  const tmp = makeTempDir('agent-rail-audit-edge-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  // 1. Git repo with submodule containing an UNTRACKED .go file + UTF-16LE/BE BOM source files
+  const sub = path.join(tmp, 'subrepo');
+  fs.mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: sub });
+  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: sub });
+  execFileSync('git', ['config', 'user.name', 'a'], { cwd: sub });
+  fs.writeFileSync(path.join(sub, 'tracked.go'), 'package sub\nfunc Tracked() {}\n');
+  execFileSync('git', ['add', '.'], { cwd: sub });
+  execFileSync('git', ['commit', '-q', '-m', 'sub'], { cwd: sub });
+
+  const main = path.join(tmp, 'mainrepo');
+  fs.mkdirSync(main, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: main });
+  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: main });
+  execFileSync('git', ['config', 'user.name', 'a'], { cwd: main });
+  execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'libs/sub'], { cwd: main });
+  execFileSync('git', ['add', '.'], { cwd: main });
+  execFileSync('git', ['commit', '-q', '-m', 'main'], { cwd: main });
+
+  // Add untracked file INSIDE initialized submodule
+  fs.writeFileSync(path.join(main, 'libs', 'sub', 'untracked_secret.go'), 'package sub\nfunc Secret() {}\n');
+
+  // Add UTF-16LE BOM .ps1 (2 lines) and UTF-16BE BOM .sql (2 lines)
+  const ps1Text = 'Write-Host "line1"\nWrite-Host "line2"\n';
+  const utf16leBuf = Buffer.concat([Buffer.from([0xff, 0xfe]), Buffer.from(ps1Text, 'utf16le')]);
+  fs.writeFileSync(path.join(main, 'deploy.ps1'), utf16leBuf);
+
+  const sqlText = 'SELECT 1;\nSELECT 2;\n';
+  const sqlLe = Buffer.from(sqlText, 'utf16le');
+  sqlLe.swap16();
+  const utf16beBuf = Buffer.concat([Buffer.from([0xfe, 0xff]), sqlLe]);
+  fs.writeFileSync(path.join(main, 'schema.sql'), utf16beBuf);
+
+  const gitAudit = runAudit(main);
+  assert.equal(gitAudit.coverage.verified, true);
+  assert.equal(gitAudit.excludedByReason['binary-asset'], 0, 'UTF-16 BOM source files must not be misclassified as binary-asset');
+  const gitScanned = new Set(gitAudit.shards.items.flatMap((s) => s.files));
+  assert.ok(gitScanned.has('libs/sub/untracked_secret.go'), 'untracked file inside submodule must be scanned');
+  assert.ok(gitScanned.has('deploy.ps1'), 'UTF-16LE BOM .ps1 must be scanned');
+  assert.ok(gitScanned.has('schema.sql'), 'UTF-16BE BOM .sql must be scanned');
+
+  // 2. Non-git directory (fs-walk): nested pkg/build/compiler.go MUST be scanned, while root dist/ is still skipped
+  const nonGit = path.join(tmp, 'nongit');
+  fs.mkdirSync(path.join(nonGit, 'pkg', 'build'), { recursive: true });
+  fs.mkdirSync(path.join(nonGit, 'dist'), { recursive: true });
+  fs.writeFileSync(path.join(nonGit, 'pkg', 'build', 'compiler.go'), 'package build\nfunc Compile() {}\n');
+  fs.writeFileSync(path.join(nonGit, 'dist', 'bundle.js'), 'console.log(1);\n');
+
+  const walkAudit = runAudit(nonGit);
+  assert.equal(walkAudit.source, 'fs-walk');
+  assert.equal(walkAudit.coverage.verified, true);
+  const walkScanned = new Set(walkAudit.shards.items.flatMap((s) => s.files));
+  assert.ok(walkScanned.has('pkg/build/compiler.go'), 'nested pkg/build/ source dir must not be silently dropped in fs-walk');
+  assert.equal(walkScanned.has('dist/bundle.js'), false, 'root dist/ output dir should still be skipped by default');
+});
+
+test('scan: orchestrates AST/SAST engines, never hides MISSING_TOOL as 0 findings, and reports coverage ledger', (t) => {
+  const repo = makeTempDir('agent-rail-scan-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  fs.mkdirSync(path.join(repo, 'src'), { recursive: true });
+  fs.writeFileSync(
+    path.join(repo, 'src', 'vuln.py'),
+    'import subprocess\ndef run(cmd):\n    subprocess.run(cmd, shell=True)\n',
+    'utf8'
+  );
+  fs.writeFileSync(
+    path.join(repo, 'src', 'app.js'),
+    'export function bad(x) { return eval(x); }\n',
+    'utf8'
+  );
+
+  // 1. Simulated missing-tool environment: MUST surface MISSING_TOOL explicitly, never claim PASS/0 findings
+  const emptyPathScan = runScan(repo, {
+    env: { ...process.env, PATH: '' },
+    engines: ['semgrep', 'gitleaks', 'ruff', 'bandit'],
+  });
+  assert.equal(emptyPathScan.coverage.verified, true);
+  assert.equal(emptyPathScan.coverage.scanned, 2);
+  assert.equal(emptyPathScan.summary.missingTools, 4);
+  for (const eng of emptyPathScan.engines) {
+    assert.equal(eng.status, 'MISSING_TOOL');
+    assert.ok(eng.installHint && eng.installHint.length > 0, `engine ${eng.id} must provide installHint`);
+  }
+
+  // 2. CLI `scan --json --strict` must exit non-zero when required engines are missing or findings exist
+  const cliMissing = spawnSync(
+    process.execPath,
+    [BIN_PATH, 'scan', repo, '--json', '--strict', '--engines', 'semgrep,gitleaks'],
+    { encoding: 'utf8', env: { ...process.env, PATH: '' } }
+  );
+  assert.notEqual(cliMissing.status, 0, '--strict must fail when engines are MISSING_TOOL');
+  const parsedCli = JSON.parse(cliMissing.stdout);
+  assert.equal(parsedCli.summary.missingTools, 2);
+
+  // 3. Non-zero exit with empty stdout MUST report ERROR (never fake PASS / 0 findings),
+  //    and shellcheck MUST receive only real shell files (not bin/cli.mjs) including extensionless scripts/deploy.
+  const fakeBin = makeTempDir('agent-rail-fakebin-');
+  t.after(() => fs.rmSync(fakeBin, { recursive: true, force: true }));
+  const isWin = process.platform === 'win32';
+  const makeFakeTool = (name, jsBody) => {
+    const jsFile = path.join(fakeBin, `${name}.mjs`);
+    fs.writeFileSync(jsFile, jsBody, 'utf8');
+    if (isWin) {
+      const cmdFile = path.join(fakeBin, `${name}.cmd`);
+      fs.writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${jsFile}" %*\r\n`, 'utf8');
+    } else {
+      const shFile = path.join(fakeBin, name);
+      fs.writeFileSync(shFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, { mode: 0o755 });
+    }
+  };
+
+  // Fake ruff that exits 2 with empty stdout and stderr message (simulates invalid pyproject.toml)
+  makeFakeTool('ruff', 'process.stderr.write("ruff failed: invalid config\\n"); process.exit(2);\n');
+  // Fake shellcheck that records received args and fails if bin/cli.mjs is passed or scripts/deploy is missing
+  makeFakeTool(
+    'shellcheck',
+    `const args = process.argv.slice(2);
+const files = args.slice(args.indexOf('--') + 1);
+if (files.includes('bin/cli.mjs') || !files.includes('scripts/deploy')) {
+  process.stderr.write('bad shellcheck file list: ' + JSON.stringify(files));
+  process.exit(2);
+}
+process.stdout.write('[]');
+`
+  );
+
+  fs.mkdirSync(path.join(repo, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(repo, 'scripts'), { recursive: true });
+  fs.writeFileSync(path.join(repo, 'bin', 'cli.mjs'), '#!/usr/bin/env node\nconsole.log(1);\n', 'utf8');
+  fs.writeFileSync(path.join(repo, 'scripts', 'deploy'), '#!/usr/bin/env bash\necho ok\n', 'utf8');
+
+  const fakeEnv = { ...process.env, PATH: fakeBin };
+  const errAndShellScan = runScan(repo, { env: fakeEnv, engines: ['ruff', 'shellcheck'] });
+  const ruffRes = errAndShellScan.engines.find((e) => e.id === 'ruff');
+  assert.equal(ruffRes?.status, 'ERROR', 'non-zero exit with empty stdout must report ERROR, never PASS');
+  assert.equal(ruffRes?.findingsCount, null);
+  assert.match(ruffRes?.error || '', /invalid config/);
+
+  const scRes = errAndShellScan.engines.find((e) => e.id === 'shellcheck');
+  assert.equal(scRes?.status, 'PASS', `shellcheck should pass on exact shell files only, got: ${JSON.stringify(scRes)}`);
 });

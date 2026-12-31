@@ -19,7 +19,8 @@ AI coding agents are fast, but unconstrained sessions repeatedly hit four failur
 `agent-rail` replaces long, fragile prompt begging with **deterministic external rails**:
 - **A compact 21-line Engineering Constitution** (~653 words / ~850 tokens): 4-tier reuse funnel, spec-first checklist, 2-round circuit breaker, Test-First & invariant verification, PASS-first anti-nitpick review gate, and single-trunk Git release gate — synced via SHA-256-verified managed copies across all installed AI agents.
 - **Stack-adaptive project bootstrap (`init` & `verify`)**: auto-detects single or multi-stack repos and generates a `<80`-line `AGENTS.md`, `agent-rail.json`, and GitHub Actions CI.
-- **100% file coverage auditing (`audit`)**: enforces `Scanned + Excluded === Total` with mutually disjoint shards (`partitionVerified=true`), recursing into initialized Git submodules, detecting `Dockerfile.*`, infra configs, and extensionless shebang scripts, and optionally including tests via `--include-tests`. Note: `audit` is a deterministic file-inventory & shard ledger, not an AST/SAST vulnerability scanner — pair it with `verify` or dedicated SAST tools for content inspection.
+- **100% file coverage auditing (`audit`)**: enforces `Scanned + Excluded === Total` with mutually disjoint shards (`partitionVerified=true`), recursing into initialized Git submodules (including untracked submodule files), supporting UTF-16LE/BE BOM source files, `Dockerfile.*`, infra configs, extensionless shebang scripts, and `--include-tests`.
+- **AST/SAST & secret scanning orchestrator (`scan`)**: pairs the 100% coverage ledger with industry-standard AST/SAST engines (`semgrep`, `gitleaks`, `go vet`, `govulncheck`, `ruff`, `bandit`, `shellcheck`) with zero runtime dependencies. Missing binaries are surfaced explicitly as `MISSING_TOOL` (with install hints and `--strict` CI gating) — never faked as `0 findings`.
 
 ---
 
@@ -45,6 +46,10 @@ npx agent-rail verify --quick
 # 5. Run a 100% coverage repository audit & shard manifest
 npx agent-rail audit
 npx agent-rail audit --json
+
+# 6. Run AST/SAST & secret scanning with explicit coverage + MISSING_TOOL ledger
+npx agent-rail scan
+npx agent-rail scan --strict --json
 ```
 
 ---
