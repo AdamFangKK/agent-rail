@@ -101,6 +101,10 @@ try {
     }
     case 'status': {
       const rows = inspectAdapters();
+      if (flags.json) {
+        console.log(JSON.stringify(rows, null, 2));
+        break;
+      }
       for (const r of rows) {
         console.log(
           `${r.id.padEnd(13)} detected=${String(r.detected).padEnd(5)} status=${r.status.padEnd(16)} mode=${r.mode.padEnd(14)} ${r.targetPath}`
@@ -145,7 +149,7 @@ try {
         console.log(`  [${r.ok ? 'PASS' : 'FAIL'}] ${r.name} (${r.durationMs}ms)${detail}`);
       }
       console.log(`Summary: ${res.passed}/${res.total} passed, ${res.failed} failed`);
-      process.exit(res.ok ? 0 : 1);
+      process.exitCode = res.ok ? 0 : 1;
       break;
     }
     case 'audit': {
@@ -159,8 +163,9 @@ try {
       }
       const res = runAudit(dir, { maxFilesPerShard: shardSize });
       if (flags.json) {
+        // Do not call process.exit(0) here — let Node drain >64KB stdout pipes cleanly.
         console.log(JSON.stringify(res, null, 2));
-        process.exit(0);
+        break;
       }
       console.log(`agent-rail audit | cwd=${res.cwd}`);
       console.log(

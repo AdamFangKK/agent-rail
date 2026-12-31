@@ -255,3 +255,35 @@ test('detector: supports hyphenated type-check, solution-style tsconfig referenc
   assert.equal(pyVerify.ok, true, 'stdlib unittest check must execute and pass without pytest installed');
   assert.equal(pyVerify.passed, 1);
 });
+
+test('cli: audit --json drains >64KB stdout pipes cleanly without truncation and status --json returns valid JSON', (t) => {
+  const repo = makeTempDir('agent-rail-large-json-');
+  t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
+
+  // Generate 1,200 nested source files so `audit --json` exceeds the 64KB POSIX pipe buffer
+  for (let i = 0; i < 1200; i++) {
+    const dir = path.join(repo, 'packages', `service-module-${String(i % 20).padStart(2, '0')}`);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, `handler_component_${String(i).padStart(4, '0')}.ts`), `export const n = ${i};\n`, 'utf8');
+  }
+
+  const rawAudit = execFileSync(process.execPath, [BIN_PATH, 'audit', repo, '--json'], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  assert.ok(Buffer.byteLength(rawAudit, 'utf8') > 65536, `expected >64KB JSON output, got ${Buffer.byteLength(rawAudit, 'utf8')}B`);
+  const parsedAudit = JSON.parse(rawAudit);
+  assert.equal(parsedAudit.coverage.total, 1200);
+  assert.equal(parsedAudit.coverage.verified, true);
+  assert.equal(parsedAudit.shards.partitionVerified, true);
+
+  const tmpHome = makeTempDir('agent-rail-status-json-');
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const rawStatus = execFileSync(process.execPath, [BIN_PATH, 'status', '--json'], {
+    encoding: 'utf8',
+    env: { ...process.env, HOME: tmpHome, USERPROFILE: tmpHome },
+  });
+  const parsedStatus = JSON.parse(rawStatus);
+  assert.equal(Array.isArray(parsedStatus), true);
+  assert.equal(parsedStatus.length, 6);
+});

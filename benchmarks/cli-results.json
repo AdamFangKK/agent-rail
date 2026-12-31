@@ -1,0 +1,84 @@
+{
+  "timestamp": "2026-12-31T04:04:46.999Z",
+  "environment": {
+    "node": "v22.23.2",
+    "platform": "darwin",
+    "arch": "arm64",
+    "cpus": 10,
+    "cpuModel": "Apple M4"
+  },
+  "footprint": {
+    "runtimeDependencies": 0,
+    "enLines": 21,
+    "enBytes": 4784,
+    "enWords": 653,
+    "zhLines": 21,
+    "zhBytes": 6262,
+    "zhChars": 2560
+  },
+  "adapters": {
+    "toolsCount": 6,
+    "allInstalled": true,
+    "installAllMedianMs": 35.2,
+    "statusMedianMs": 34.2,
+    "uninstallOk": true
+  },
+  "repositories": [
+    {
+      "label": "agent-rail (self)",
+      "totalFiles": 18,
+      "scannedFiles": 8,
+      "excludedFiles": 10,
+      "coverageVerified": true,
+      "partitionVerified": true,
+      "shardCount": 1,
+      "totalLOC": 1562,
+      "stacksDetected": [
+        "Node.js(.)"
+      ],
+      "auditMedianMs": 79.7,
+      "auditMinMs": 75.5,
+      "auditMaxMs": 82.8,
+      "detectMedianMs": 0.1
+    },
+    {
+      "label": "synthetic-1000-file-monorepo (Go+TS+Py)",
+      "totalFiles": 1000,
+      "scannedFiles": 810,
+      "excludedFiles": 190,
+      "coverageVerified": true,
+      "partitionVerified": true,
+      "shardCount": 27,
+      "totalLOC": 94200,
+      "stacksDetected": [
+        "Go(.)",
+        "Node.js(web)",
+        "Python(worker)"
+      ],
+      "auditMedianMs": 84.2,
+      "auditMinMs": 83.2,
+      "auditMaxMs": 84.8,
+      "detectMedianMs": 0.6
+    },
+    {
+      "label": "ArkAPI (real-world monorepo)",
+      "totalFiles": 2229,
+      "scannedFiles": 1704,
+      "excludedFiles": 525,
+      "coverageVerified": true,
+      "partitionVerified": true,
+      "shardCount": 57,
+      "totalLOC": 320412,
+      "stacksDetected": [
+        "Go(.)",
+        "Go(tools/pkufn-gateway)",
+        "Node.js(web)",
+        "TypeScript / Node.js(web/default)"
+      ],
+      "auditMedianMs": 120.1,
+      "auditMinMs": 118.8,
+      "auditMaxMs": 124.6,
+      "detectMedianMs": 1.5
+    }
+  ]
+}

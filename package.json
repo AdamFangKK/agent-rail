@@ -17,7 +17,8 @@
   "scripts": {
     "test": "node --test test/*.test.mjs",
     "verify": "node bin/agent-rail.mjs verify",
-    "audit": "node bin/agent-rail.mjs audit"
+    "audit": "node bin/agent-rail.mjs audit",
+    "bench": "node benchmarks/cli-bench.mjs"
   },
   "keywords": [
     "ai",
