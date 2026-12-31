@@ -19,7 +19,7 @@ AI coding agents are fast, but unconstrained sessions repeatedly hit four failur
 `agent-rail` replaces long, fragile prompt begging with **deterministic external rails**:
 - **A compact 21-line Engineering Constitution** (~653 words / ~850 tokens): 4-tier reuse funnel, spec-first checklist, 2-round circuit breaker, Test-First & invariant verification, PASS-first anti-nitpick review gate, and single-trunk Git release gate — synced via SHA-256-verified managed copies across all installed AI agents.
 - **Stack-adaptive project bootstrap (`init` & `verify`)**: auto-detects single or multi-stack repos and generates a `<80`-line `AGENTS.md`, `agent-rail.json`, and GitHub Actions CI.
-- **100% file coverage auditing (`audit`)**: enforces `Scanned + Excluded === Total` with mutually disjoint shards (`partitionVerified=true`) — eliminating partial-grep blind spots.
+- **100% file coverage auditing (`audit`)**: enforces `Scanned + Excluded === Total` with mutually disjoint shards (`partitionVerified=true`), recursing into initialized Git submodules, detecting `Dockerfile.*`, infra configs, and extensionless shebang scripts, and optionally including tests via `--include-tests`. Note: `audit` is a deterministic file-inventory & shard ledger, not an AST/SAST vulnerability scanner — pair it with `verify` or dedicated SAST tools for content inspection.
 
 ---
 

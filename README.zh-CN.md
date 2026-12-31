@@ -19,7 +19,7 @@ AI 编程代理写代码很快，但缺少硬护栏时反复出现四类通病�
 `agent-rail` 用**外部确定性护栏**替代冗长脆弱的口头 Prompt：
 - **21 行紧凑工程宪法**（英文 653 词 / 中文 2,560 字）：内置 4 级复用漏斗、Spec-First 清单、2 轮熔断、Test-First 与高危不变量验证、**PASS 优先反凑数评审门禁**、单主干 Git 发布门禁，通过 SHA-256 校验的托管副本一键同步到 6 款 AI 工具。
 - **全栈自适应项目初始化（`init` & `verify`）**：自动识别单栈或多栈 Monorepo，生成 `<80` 行 `AGENTS.md`、`agent-rail.json` 与 GitHub Actions CI。
-- **100% 覆盖率审计（`audit`）**：强制校验 `Scanned + Excluded === Total` 并输出互斥分片（`partitionVerified=true`），杜绝局部 grep 抽样冒充全局结论。
+- **100% 覆盖率审计（`audit`）**：强制校验 `Scanned + Excluded === Total` 并输出互斥分片（`partitionVerified=true`），支持递归已初始化的 Git Submodule、识别 `Dockerfile.*` / 运维基建配置 / 无后缀 shebang 脚本，并支持 `--include-tests` 纳入测试文件审计（注：`audit` 是确定性文件盘点与分片账本，不是 AST/SAST 漏洞扫描器，内容级漏洞检测请配合 `verify` 或专业 SAST 工具使用）。
 
 ---
 

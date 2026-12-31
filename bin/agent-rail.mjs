@@ -20,7 +20,7 @@ Usage:
   agent-rail uninstall [--tools ...]
   agent-rail init [dir] [--force] [--no-ci]
   agent-rail verify [dir] [--quick]
-  agent-rail audit [dir] [--json] [--shard-size 30]
+  agent-rail audit [dir] [--json] [--include-tests] [--shard-size 30]
 
 Examples:
   npx agent-rail install            # Auto-detect installed AI agents and sync global constitution
@@ -46,6 +46,7 @@ try {
       'no-ci': { type: 'boolean', default: false },
       quick: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
+      'include-tests': { type: 'boolean', default: false },
       tools: { type: 'string' },
       lang: { type: 'string', default: 'en' },
       'shard-size': { type: 'string' },
@@ -161,7 +162,10 @@ try {
           throw new Error(`Invalid --shard-size: "${flags['shard-size']}". Expected a positive integer.`);
         }
       }
-      const res = runAudit(dir, { maxFilesPerShard: shardSize });
+      const res = runAudit(dir, {
+        maxFilesPerShard: shardSize,
+        includeTests: flags['include-tests'],
+      });
       if (flags.json) {
         // Do not call process.exit(0) here — let Node drain >64KB stdout pipes cleanly.
         console.log(JSON.stringify(res, null, 2));

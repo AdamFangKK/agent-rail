@@ -287,3 +287,59 @@ test('cli: audit --json drains >64KB stdout pipes cleanly without truncation and
   assert.equal(Array.isArray(parsedStatus), true);
   assert.equal(parsedStatus.length, 6);
 });
+
+test('audit: scans git submodules, Dockerfile.*, infra yaml/conf, shebang scripts, .sol, and supports --include-tests', (t) => {
+  const tmp = makeTempDir('agent-rail-audit-gaps-');
+  t.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+
+  const sub = path.join(tmp, 'subrepo');
+  fs.mkdirSync(sub, { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: sub });
+  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: sub });
+  execFileSync('git', ['config', 'user.name', 'a'], { cwd: sub });
+  fs.writeFileSync(path.join(sub, 'billing.go'), 'package sub\nfunc Charge() {}\n');
+  execFileSync('git', ['add', '.'], { cwd: sub });
+  execFileSync('git', ['commit', '-q', '-m', 'sub'], { cwd: sub });
+
+  const main = path.join(tmp, 'mainrepo');
+  fs.mkdirSync(path.join(main, 'bin'), { recursive: true });
+  fs.mkdirSync(path.join(main, 'contracts'), { recursive: true });
+  fs.mkdirSync(path.join(main, 'deploy'), { recursive: true });
+  execFileSync('git', ['init', '-q'], { cwd: main });
+  execFileSync('git', ['config', 'user.email', 'a@b.c'], { cwd: main });
+  execFileSync('git', ['config', 'user.name', 'a'], { cwd: main });
+  fs.writeFileSync(path.join(main, 'Dockerfile.prod'), 'FROM alpine\nRUN echo prod\n');
+  fs.writeFileSync(path.join(main, 'docker-compose.yml'), 'services:\n  app:\n    image: alpine\n');
+  fs.writeFileSync(path.join(main, 'deploy', 'nginx.conf'), 'server { listen 80; }\n');
+  fs.writeFileSync(path.join(main, 'bin', 'deploy'), '#!/usr/bin/env bash\necho ok\n');
+  fs.writeFileSync(path.join(main, 'contracts', 'Vault.sol'), 'pragma solidity ^0.8.0;\ncontract Vault {}\n');
+  fs.writeFileSync(path.join(main, 'math_test.go'), 'package main\nfunc TestX() {}\n');
+  execFileSync('git', ['-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', sub, 'libs/sub'], { cwd: main });
+  execFileSync('git', ['add', '.'], { cwd: main });
+  execFileSync('git', ['commit', '-q', '-m', 'main'], { cwd: main });
+
+  const resDefault = runAudit(main);
+  assert.equal(resDefault.coverage.verified, true);
+  const defaultFiles = new Set(resDefault.shards.items.flatMap((s) => s.files));
+  for (const expected of [
+    'Dockerfile.prod',
+    'docker-compose.yml',
+    'deploy/nginx.conf',
+    'bin/deploy',
+    'contracts/Vault.sol',
+    'libs/sub/billing.go',
+  ]) {
+    assert.ok(defaultFiles.has(expected), `expected ${expected} to be scanned, got: ${[...defaultFiles].join(', ')}`);
+  }
+  assert.equal(defaultFiles.has('math_test.go'), false, 'tests excluded by default');
+  assert.equal(resDefault.excludedByReason['test-file'], 1);
+
+  const rawWithTests = execFileSync(process.execPath, [BIN_PATH, 'audit', main, '--include-tests', '--json'], {
+    encoding: 'utf8',
+  });
+  const parsedWithTests = JSON.parse(rawWithTests);
+  assert.equal(parsedWithTests.coverage.verified, true);
+  const withTestFiles = new Set(parsedWithTests.shards.items.flatMap((s) => s.files));
+  assert.ok(withTestFiles.has('math_test.go'), '--include-tests must include test files in scanned shards');
+  assert.equal(parsedWithTests.excludedByReason['test-file'], 0);
+});
