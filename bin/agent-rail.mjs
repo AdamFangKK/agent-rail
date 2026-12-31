@@ -20,7 +20,7 @@ Usage:
   agent-rail status
   agent-rail uninstall [--tools ...]
   agent-rail init [dir] [--force] [--no-ci]
-  agent-rail verify [dir] [--quick]
+  agent-rail verify [dir] [--quick] [--verbose]
   agent-rail audit [dir] [--json] [--include-tests] [--shard-size 30]
   agent-rail scan [dir] [--json] [--strict] [--engines semgrep,gitleaks,...] [--semgrep-config auto] [--include-tests]
 
@@ -48,6 +48,7 @@ try {
       force: { type: 'boolean', default: false },
       'no-ci': { type: 'boolean', default: false },
       quick: { type: 'boolean', default: false },
+      verbose: { type: 'boolean', default: false },
       json: { type: 'boolean', default: false },
       strict: { type: 'boolean', default: false },
       'include-tests': { type: 'boolean', default: false },
@@ -145,8 +146,8 @@ try {
     }
     case 'verify': {
       const dir = positional[0] || process.cwd();
-      const res = runVerify(dir, { quick: flags.quick });
-      console.log(`\n=== agent-rail verify (${res.source}) ===`);
+      const res = runVerify(dir, { quick: flags.quick, verbose: flags.verbose });
+      console.log(`=== agent-rail verify (${res.source}) ===`);
       if (res.total === 0) {
         console.log('No runnable checks found. Run `agent-rail init` or add checks to agent-rail.json.');
         process.exit(0);
