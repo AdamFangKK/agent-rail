@@ -184,7 +184,7 @@ export function installAdapters({
         id: tool.id,
         name: tool.name,
         targetPath: tool.targetPath,
-        mode: tool.frontmatter ? 'managed-copy' : (process.platform === 'win32' ? 'managed-copy' : 'symlink'),
+        mode: 'managed-copy',
         action: exists ? 'would-update' : 'would-install',
         backupPath: null,
       });
@@ -199,19 +199,10 @@ export function installAdapters({
       fs.rmSync(tool.targetPath, { force: true });
     }
 
-    let mode = 'managed-copy';
-    if (!tool.frontmatter && process.platform !== 'win32') {
-      try {
-        fs.symlinkSync(sourcePath, tool.targetPath);
-        mode = 'symlink';
-      } catch {
-        fs.writeFileSync(tool.targetPath, renderManagedContent(tool, rawConstitution), 'utf8');
-        mode = 'managed-copy';
-      }
-    } else {
-      fs.writeFileSync(tool.targetPath, renderManagedContent(tool, rawConstitution), 'utf8');
-      mode = 'managed-copy';
-    }
+    // Always write self-contained managed copies so npx/_npx cache pruning, nvm switches,
+    // and Windows non-admin environments never leave broken symlinks behind.
+    fs.writeFileSync(tool.targetPath, renderManagedContent(tool, rawConstitution), 'utf8');
+    const mode = 'managed-copy';
 
     results.push({
       id: tool.id,

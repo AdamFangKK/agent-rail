@@ -69,10 +69,19 @@ if (!command || command === 'help' || flags.help) {
   process.exit(0);
 }
 
+function parseToolsFlag(raw) {
+  if (raw === undefined) return null;
+  const list = raw.split(',').map((s) => s.trim()).filter(Boolean);
+  if (list.length === 0) {
+    throw new Error('--tools requires at least one tool id (e.g. --tools claude-code,codex)');
+  }
+  return list;
+}
+
 try {
   switch (command) {
     case 'install': {
-      const tools = flags.tools ? flags.tools.split(',').map((s) => s.trim()).filter(Boolean) : null;
+      const tools = parseToolsFlag(flags.tools);
       const res = installAdapters({
         tools,
         all: flags.all,
@@ -100,7 +109,7 @@ try {
       break;
     }
     case 'uninstall': {
-      const tools = flags.tools ? flags.tools.split(',').map((s) => s.trim()).filter(Boolean) : null;
+      const tools = parseToolsFlag(flags.tools);
       const rows = uninstallAdapters({ tools });
       if (rows.length === 0) {
         console.log('No managed agent-rail files found.');

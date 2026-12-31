@@ -26,31 +26,43 @@ test('adapters: preserves foreign symlinks & dangling symlinks with backup, dete
   fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
   fs.mkdirSync(path.join(fakeHome, '.codex'), { recursive: true });
 
-  // Foreign symlink pointing outside agent-rail
+  // Foreign symlink & dangling symlink (skip symlink setup on non-admin Windows EPERM)
   const userDotfile = path.join(fakeHome, 'my-dotfile.md');
   fs.writeFileSync(userDotfile, '# Dotfile\n', 'utf8');
   const claudeTarget = path.join(fakeHome, '.claude', 'CLAUDE.md');
-  fs.symlinkSync(userDotfile, claudeTarget);
-
-  // Dangling foreign symlink
   const codexTarget = path.join(fakeHome, '.codex', 'AGENTS.md');
-  fs.symlinkSync(path.join(fakeHome, 'does-not-exist.md'), codexTarget);
+  let symlinksSupported = true;
+  try {
+    fs.symlinkSync(userDotfile, claudeTarget);
+    fs.symlinkSync(path.join(fakeHome, 'does-not-exist.md'), codexTarget);
+  } catch (err) {
+    if (err && err.code === 'EPERM') {
+      symlinksSupported = false;
+      fs.writeFileSync(claudeTarget, '# Dotfile\n', 'utf8');
+      fs.writeFileSync(codexTarget, '# Old codex\n', 'utf8');
+    } else {
+      throw err;
+    }
+  }
 
   // Status must NOT claim foreign symlinks are installed
   const before = inspectAdapters({ homeDir: fakeHome });
   assert.equal(before.find((r) => r.id === 'claude-code')?.status, 'custom-unmanaged');
   assert.equal(before.find((r) => r.id === 'codex')?.status, 'custom-unmanaged');
 
-  // Uninstall must NOT delete foreign symlinks
+  // Uninstall must NOT delete foreign symlinks/files
   const preUninstall = uninstallAdapters({ homeDir: fakeHome });
   assert.equal(preUninstall.filter((r) => r.action === 'removed').length, 0);
-  assert.equal(fs.lstatSync(claudeTarget).isSymbolicLink(), true);
+  if (symlinksSupported) {
+    assert.equal(fs.lstatSync(claudeTarget).isSymbolicLink(), true);
+  }
 
-  // Install must back up foreign symlink AND dangling symlink without crashing
+  // Install must back up foreign symlink AND dangling symlink without crashing, using self-contained managed-copy
   const res = installAdapters({ homeDir: fakeHome, lang: 'en' });
   assert.equal(res.selectedCount, 3);
   const claudeRes = res.results.find((r) => r.id === 'claude-code');
   const codexRes = res.results.find((r) => r.id === 'codex');
+  assert.equal(claudeRes?.mode, 'managed-copy');
   assert.ok(claudeRes?.backupPath, 'foreign symlink must be backed up');
   assert.ok(codexRes?.backupPath, 'dangling symlink must be backed up without ENOENT');
 
@@ -79,7 +91,7 @@ test('detector & init: handles workspace parent lockfiles, spaces in dirs, Java/
   fs.writeFileSync(path.join(repo, 'web', 'package.json'), JSON.stringify({ name: 'ws', private: true }), 'utf8');
   fs.writeFileSync(
     path.join(repo, 'web', 'default', 'package.json'),
-    JSON.stringify({ name: 'app', scripts: { typecheck: 'tsc --noEmit', build: 'echo ok' } }),
+    JSON.stringify({ name: 'app', scripts: { test: 'vitest run', build: 'echo ok' } }),
     'utf8'
   );
   fs.writeFileSync(path.join(repo, 'web', 'default', 'tsconfig.json'), '{}', 'utf8');
@@ -97,6 +109,8 @@ test('detector & init: handles workspace parent lockfiles, spaces in dirs, Java/
   assert.ok(webApp, 'web/default should be detected');
   assert.equal(webApp.packageManager, 'bun', 'must inherit bun.lock from parent workspace dir');
   assert.equal(webApp.lockfileDir, 'web');
+  assert.ok(webApp.checks.some((c) => c.cmd === 'bun run test'), 'must use bun run test instead of bun test');
+  assert.ok(webApp.checks.some((c) => c.cmd === 'bunx tsc --noEmit'), 'must use bunx tsc for bun stack');
 
   const initRes = initProject(repo);
   assert.deepEqual(initRes.written.sort(), ['.github/workflows/agent-rail-ci.yml', 'AGENTS.md', 'agent-rail.json']);
@@ -145,7 +159,14 @@ test('verify & CLI: surfaces invalid config, spawn errors, and supports space-se
   const repo = makeTempDir('agent-rail-verify-');
   t.after(() => fs.rmSync(repo, { recursive: true, force: true }));
 
-  // Malformed agent-rail.json must fail explicitly instead of silently falling back
+  // Nonexistent directory must throw instead of silently succeeding
+  assert.throws(() => runAudit(path.join(repo, 'does-not-exist')), /does not exist/);
+  assert.throws(() => runVerify(path.join(repo, 'does-not-exist')), /does not exist/);
+
+  // Malformed or null agent-rail.json must fail explicitly instead of raw TypeError
+  fs.writeFileSync(path.join(repo, 'agent-rail.json'), 'null', 'utf8');
+  assert.throws(() => runVerify(repo, { silent: true }), /agent-rail\.json/);
+
   fs.writeFileSync(path.join(repo, 'agent-rail.json'), '{bad json', 'utf8');
   assert.throws(() => runVerify(repo, { silent: true }), /agent-rail\.json/);
 
@@ -162,10 +183,13 @@ test('verify & CLI: surfaces invalid config, spawn errors, and supports space-se
   assert.equal(badRes.ok, false);
   assert.ok(badRes.results[0].error, 'spawn error message must be surfaced');
 
-  // Space-separated flags (--shard-size 10, --lang zh) must work, invalid --tools must exit 1
+  // Space-separated flags (--shard-size 10) must work; invalid or empty --tools must exit 1
   const auditOut = execFileSync(process.execPath, [BIN_PATH, 'audit', '--shard-size', '10', repo], { encoding: 'utf8' });
   assert.match(auditOut, /Coverage/);
 
   const badTool = spawnSync(process.execPath, [BIN_PATH, 'install', '--tools', 'nonexistent-tool'], { encoding: 'utf8' });
   assert.notEqual(badTool.status, 0, 'invalid --tools must fail with non-zero exit');
+
+  const emptyTool = spawnSync(process.execPath, [BIN_PATH, 'uninstall', '--tools', ''], { encoding: 'utf8' });
+  assert.notEqual(emptyTool.status, 0, 'empty --tools must fail instead of targeting all tools');
 });

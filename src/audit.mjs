@@ -154,29 +154,33 @@ function inspectFile(absPath) {
     return { kind: 'text', loc: 0 };
   }
 
-  // Binary guard on first 8KB before reading full file
-  const probeLen = Math.min(8192, stat.size);
-  const fd = fs.openSync(absPath, 'r');
+  // Binary guard on first 8KB before reading full file; handle EACCES/TOCTOU cleanly
   try {
-    const probe = Buffer.allocUnsafe(probeLen);
-    const bytesRead = fs.readSync(fd, probe, 0, probeLen, 0);
-    for (let i = 0; i < bytesRead; i++) {
-      if (probe[i] === 0) {
-        return { kind: 'binary-asset', loc: 0 };
+    const probeLen = Math.min(8192, stat.size);
+    const fd = fs.openSync(absPath, 'r');
+    try {
+      const probe = Buffer.allocUnsafe(probeLen);
+      const bytesRead = fs.readSync(fd, probe, 0, probeLen, 0);
+      for (let i = 0; i < bytesRead; i++) {
+        if (probe[i] === 0) {
+          return { kind: 'binary-asset', loc: 0 };
+        }
       }
+    } finally {
+      fs.closeSync(fd);
     }
-  } finally {
-    fs.closeSync(fd);
-  }
 
-  const buf = fs.readFileSync(absPath);
-  let lines = 1;
-  for (let i = 0; i < buf.length; i++) {
-    if (buf[i] === 10) lines++;
+    const buf = fs.readFileSync(absPath);
+    let lines = 1;
+    for (let i = 0; i < buf.length; i++) {
+      if (buf[i] === 10) lines++;
+    }
+    // Do not overcount a trailing POSIX newline.
+    if (buf[buf.length - 1] === 10) lines--;
+    return { kind: 'text', loc: lines };
+  } catch {
+    return { kind: 'unreadable', loc: 0 };
   }
-  // Do not overcount a trailing POSIX newline.
-  if (buf[buf.length - 1] === 10) lines--;
-  return { kind: 'text', loc: lines };
 }
 
 /**
@@ -185,6 +189,15 @@ function inspectFile(absPath) {
  */
 export function runAudit(projectDir, { maxFilesPerShard = 30 } = {}) {
   const rootAbs = path.resolve(projectDir);
+  let rootStat;
+  try {
+    rootStat = fs.statSync(rootAbs);
+  } catch {
+    throw new Error(`Audit target does not exist: ${rootAbs}`);
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Audit target is not a directory: ${rootAbs}`);
+  }
   const { source, files } = listFiles(rootAbs);
 
   const scanned = [];
@@ -194,6 +207,7 @@ export function runAudit(projectDir, { maxFilesPerShard = 30 } = {}) {
     'test-file': 0,
     'binary-asset': 0,
     symlink: 0,
+    unreadable: 0,
     'missing-or-submodule': 0,
     'non-source-asset': 0,
   };

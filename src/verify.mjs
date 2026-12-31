@@ -12,8 +12,13 @@ function loadChecks(projectDir) {
     } catch (err) {
       throw new Error(`Invalid agent-rail.json at ${configPath}: ${err.message}`);
     }
-    if (!Array.isArray(cfg.checks)) {
-      throw new Error(`Invalid agent-rail.json at ${configPath}: "checks" must be an array`);
+    if (!cfg || typeof cfg !== 'object' || !Array.isArray(cfg.checks)) {
+      throw new Error(`Invalid agent-rail.json at ${configPath}: expected an object with a "checks" array`);
+    }
+    for (const [idx, item] of cfg.checks.entries()) {
+      if (!item || typeof item !== 'object' || typeof item.cmd !== 'string' || !item.cmd.trim()) {
+        throw new Error(`Invalid agent-rail.json at ${configPath}: checks[${idx}].cmd must be a non-empty string`);
+      }
     }
     return { source: 'agent-rail.json', checks: cfg.checks };
   }
@@ -26,6 +31,15 @@ function loadChecks(projectDir) {
 
 export function runVerify(projectDir, { quick = false, silent = false } = {}) {
   const rootAbs = path.resolve(projectDir);
+  let rootStat;
+  try {
+    rootStat = fs.statSync(rootAbs);
+  } catch {
+    throw new Error(`Verify target does not exist: ${rootAbs}`);
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Verify target is not a directory: ${rootAbs}`);
+  }
   const { source, checks } = loadChecks(rootAbs);
   const selected = quick ? checks.filter((c) => c.quick !== false) : checks;
 

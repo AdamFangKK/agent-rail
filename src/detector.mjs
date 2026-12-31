@@ -59,11 +59,14 @@ function buildNodeStack(relDir, absDir, rootAbs) {
   if (scripts.typecheck) {
     checks.push({ name: `typecheck (${relDir})`, cmd: `${runPrefix} typecheck`, cwd: relDir, quick: true });
   } else if (fs.existsSync(path.join(absDir, 'tsconfig.json'))) {
-    checks.push({ name: `tsc (${relDir})`, cmd: 'npx tsc --noEmit', cwd: relDir, quick: true });
+    const tscCmd = pm === 'bun' ? 'bunx tsc --noEmit' : 'npx tsc --noEmit';
+    checks.push({ name: `tsc (${relDir})`, cmd: tscCmd, cwd: relDir, quick: true });
   }
 
   if (scripts.test) {
-    checks.push({ name: `test (${relDir})`, cmd: pm === 'npm' ? 'npm test' : `${pm} test`, cwd: relDir, quick: true });
+    // Note: `bun test` invokes Bun's built-in test runner and ignores package.json scripts.test.
+    const testCmd = pm === 'bun' ? 'bun run test' : (pm === 'npm' ? 'npm test' : `${pm} test`);
+    checks.push({ name: `test (${relDir})`, cmd: testCmd, cwd: relDir, quick: true });
   }
   if (scripts.build) {
     checks.push({ name: `build (${relDir})`, cmd: `${runPrefix} build`, cwd: relDir, quick: false });

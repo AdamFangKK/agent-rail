@@ -74,7 +74,7 @@ function renderCiWorkflow(stacks) {
     const setupSteps = [];
     const pms = new Set(nodeStacks.map((s) => s.packageManager));
     if (pms.has('bun')) setupSteps.push('      - uses: oven-sh/setup-bun@v2');
-    if (pms.has('pnpm')) setupSteps.push('      - uses: pnpm/action-setup@v4');
+    if (pms.has('pnpm')) setupSteps.push('      - uses: pnpm/action-setup@v4\n        with:\n          version: 9');
     if (pms.has('npm') || pms.has('pnpm') || pms.has('yarn')) {
       setupSteps.push('      - uses: actions/setup-node@v4\n        with:\n          node-version: 22');
     }
@@ -196,6 +196,15 @@ ${jobs.join('\n\n')}
 
 export function initProject(projectDir, { force = false, withCi = true } = {}) {
   const rootAbs = path.resolve(projectDir);
+  let rootStat;
+  try {
+    rootStat = fs.statSync(rootAbs);
+  } catch {
+    throw new Error(`Init target does not exist: ${rootAbs}`);
+  }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`Init target is not a directory: ${rootAbs}`);
+  }
   const projectName = path.basename(rootAbs);
   const stacks = detectStacks(rootAbs);
   const allChecks = stacks.flatMap((s) => s.checks);
