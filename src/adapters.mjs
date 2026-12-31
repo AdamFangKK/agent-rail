@@ -8,6 +8,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CORE_DIR = path.resolve(__dirname, '..', 'core');
 
 export const MANAGED_MARKER = '<!-- agent-rail:managed -->';
+export const SUPPORTED_LANGS = new Set(['en', 'zh', 'zh-cn']);
 
 /**
  * Declarative registry of global AI coding agent rule paths.
@@ -62,6 +63,9 @@ export function getToolRegistry(homeDir = os.homedir()) {
 
 export function resolveConstitutionPath(lang = 'en') {
   const normalized = String(lang || 'en').toLowerCase();
+  if (!SUPPORTED_LANGS.has(normalized)) {
+    throw new Error(`Unsupported --lang value: "${lang}". Expected one of: en, zh, zh-cn`);
+  }
   if (normalized === 'zh' || normalized === 'zh-cn') {
     const zhPath = path.join(CORE_DIR, 'CONSTITUTION.zh-CN.md');
     if (fs.existsSync(zhPath)) return zhPath;
@@ -73,26 +77,82 @@ function sha256(text) {
   return crypto.createHash('sha256').update(text, 'utf8').digest('hex').slice(0, 12);
 }
 
+function getCurrentConstitutionHashes() {
+  const hashes = new Set();
+  for (const name of ['CONSTITUTION.md', 'CONSTITUTION.zh-CN.md']) {
+    const p = path.join(CORE_DIR, name);
+    if (fs.existsSync(p)) {
+      hashes.add(sha256(fs.readFileSync(p, 'utf8')));
+    }
+  }
+  return hashes;
+}
+
 function renderManagedContent(tool, rawConstitution) {
   const hash = sha256(rawConstitution);
   return `${tool.frontmatter}${MANAGED_MARKER}\n<!-- agent-rail:sha256=${hash} -->\n${rawConstitution}`;
 }
 
-function backupExisting(targetPath) {
-  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const backupPath = `${targetPath}.agent-rail.bak.${stamp}`;
-  fs.copyFileSync(targetPath, backupPath);
-  return backupPath;
+function pathExistsOrSymlink(filePath) {
+  try {
+    fs.lstatSync(filePath);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isManagedSymlink(filePath) {
+  try {
+    const stat = fs.lstatSync(filePath);
+    if (!stat.isSymbolicLink()) return false;
+    const rawTarget = fs.readlinkSync(filePath);
+    const resolvedTarget = path.resolve(path.dirname(filePath), rawTarget);
+    const rel = path.relative(CORE_DIR, resolvedTarget);
+    return Boolean(rel && !rel.startsWith('..') && !path.isAbsolute(rel));
+  } catch {
+    return false;
+  }
 }
 
 function isManagedFile(filePath) {
   try {
     const stat = fs.lstatSync(filePath);
-    if (stat.isSymbolicLink()) return true;
+    if (stat.isSymbolicLink()) {
+      return isManagedSymlink(filePath);
+    }
     const content = fs.readFileSync(filePath, 'utf8');
     return content.includes(MANAGED_MARKER);
   } catch {
     return false;
+  }
+}
+
+function backupExisting(targetPath) {
+  const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+  const backupPath = `${targetPath}.agent-rail.bak.${stamp}`;
+  const stat = fs.lstatSync(targetPath);
+  if (stat.isSymbolicLink()) {
+    const linkTarget = fs.readlinkSync(targetPath);
+    try {
+      fs.symlinkSync(linkTarget, backupPath);
+      return backupPath;
+    } catch {
+      const notePath = `${backupPath}.symlink.txt`;
+      fs.writeFileSync(notePath, `Original symlink target: ${linkTarget}\n`, 'utf8');
+      return notePath;
+    }
+  }
+  fs.copyFileSync(targetPath, backupPath);
+  return backupPath;
+}
+
+function validateTools(registry, tools) {
+  if (!tools || tools.length === 0) return;
+  const known = new Set(registry.map((t) => t.id));
+  const unknown = tools.filter((id) => !known.has(id));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown tool(s): ${unknown.join(', ')}. Supported: ${[...known].join(', ')}`);
   }
 }
 
@@ -104,6 +164,7 @@ export function installAdapters({
   dryRun = false,
 } = {}) {
   const registry = getToolRegistry(homeDir);
+  validateTools(registry, tools);
   const sourcePath = resolveConstitutionPath(lang);
   const rawConstitution = fs.readFileSync(sourcePath, 'utf8');
 
@@ -115,14 +176,7 @@ export function installAdapters({
 
   const results = [];
   for (const tool of selected) {
-    const exists = fs.existsSync(tool.targetPath) || (() => {
-      try {
-        fs.lstatSync(tool.targetPath);
-        return true;
-      } catch {
-        return false;
-      }
-    })();
+    const exists = pathExistsOrSymlink(tool.targetPath);
 
     let backupPath = null;
     if (dryRun) {
@@ -146,7 +200,6 @@ export function installAdapters({
     }
 
     let mode = 'managed-copy';
-    // Tools without custom frontmatter can use direct symlinks on POSIX so edits propagate instantly.
     if (!tool.frontmatter && process.platform !== 'win32') {
       try {
         fs.symlinkSync(sourcePath, tool.targetPath);
@@ -175,17 +228,11 @@ export function installAdapters({
 
 export function uninstallAdapters({ homeDir = os.homedir(), tools = null } = {}) {
   const registry = getToolRegistry(homeDir);
+  validateTools(registry, tools);
   const results = [];
   for (const tool of registry) {
     if (tools && tools.length > 0 && !tools.includes(tool.id)) continue;
-    let exists = false;
-    try {
-      fs.lstatSync(tool.targetPath);
-      exists = true;
-    } catch {
-      exists = false;
-    }
-    if (!exists) continue;
+    if (!pathExistsOrSymlink(tool.targetPath)) continue;
     if (!isManagedFile(tool.targetPath)) {
       results.push({ id: tool.id, targetPath: tool.targetPath, action: 'skipped-unmanaged' });
       continue;
@@ -198,6 +245,8 @@ export function uninstallAdapters({ homeDir = os.homedir(), tools = null } = {})
 
 export function inspectAdapters({ homeDir = os.homedir() } = {}) {
   const registry = getToolRegistry(homeDir);
+  const currentHashes = getCurrentConstitutionHashes();
+
   return registry.map((tool) => {
     const detected = fs.existsSync(tool.detectDir);
     let status = 'not-installed';
@@ -205,14 +254,23 @@ export function inspectAdapters({ homeDir = os.homedir() } = {}) {
     try {
       const stat = fs.lstatSync(tool.targetPath);
       if (stat.isSymbolicLink()) {
-        status = 'installed';
-        mode = 'symlink';
-      } else if (isManagedFile(tool.targetPath)) {
-        status = 'installed';
-        mode = 'managed-copy';
+        if (isManagedSymlink(tool.targetPath)) {
+          mode = 'symlink';
+          status = fs.existsSync(tool.targetPath) ? 'installed' : 'broken-symlink';
+        } else {
+          mode = 'custom-symlink';
+          status = 'custom-unmanaged';
+        }
       } else {
-        status = 'custom-unmanaged';
-        mode = 'custom';
+        const content = fs.readFileSync(tool.targetPath, 'utf8');
+        if (content.includes(MANAGED_MARKER)) {
+          mode = 'managed-copy';
+          const match = content.match(/<!-- agent-rail:sha256=([a-f0-9]+) -->/);
+          status = match && currentHashes.has(match[1]) ? 'installed' : 'outdated';
+        } else {
+          mode = 'custom';
+          status = 'custom-unmanaged';
+        }
       }
     } catch {
       status = 'not-installed';

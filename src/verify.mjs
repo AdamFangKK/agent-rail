@@ -6,14 +6,16 @@ import { detectStacks } from './detector.mjs';
 function loadChecks(projectDir) {
   const configPath = path.join(projectDir, 'agent-rail.json');
   if (fs.existsSync(configPath)) {
+    let cfg;
     try {
-      const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
-      if (Array.isArray(cfg.checks)) {
-        return { source: 'agent-rail.json', checks: cfg.checks };
-      }
-    } catch {
-      // fall back to live detection
+      cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    } catch (err) {
+      throw new Error(`Invalid agent-rail.json at ${configPath}: ${err.message}`);
     }
+    if (!Array.isArray(cfg.checks)) {
+      throw new Error(`Invalid agent-rail.json at ${configPath}: "checks" must be an array`);
+    }
+    return { source: 'agent-rail.json', checks: cfg.checks };
   }
   const stacks = detectStacks(projectDir);
   return {
@@ -44,7 +46,11 @@ export function runVerify(projectDir, { quick = false, silent = false } = {}) {
       env: process.env,
     });
     const durationMs = Date.now() - started;
-    const ok = res.status === 0;
+    const errorMsg = res.error ? res.error.message : null;
+    const ok = !res.error && res.status === 0;
+    if (errorMsg && !silent) {
+      process.stderr.write(`[agent-rail] Spawn error for ${check.name}: ${errorMsg}\n`);
+    }
     if (ok) passed++;
     else failed++;
     results.push({
@@ -53,6 +59,7 @@ export function runVerify(projectDir, { quick = false, silent = false } = {}) {
       cwd: check.cwd || '.',
       ok,
       exitCode: res.status ?? 1,
+      error: errorMsg,
       durationMs,
     });
   }

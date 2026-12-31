@@ -2,6 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { detectStacks } from './detector.mjs';
 
+function shellQuote(value) {
+  return `"${String(value).replace(/(["\\$`])/g, '\\$1')}"`;
+}
+
+function yamlQuote(value) {
+  return JSON.stringify(String(value));
+}
+
 function renderAgentsMap(projectName, stacks) {
   const stackLines = stacks.length
     ? stacks.map((s) => `- **${s.label}** (\`${s.dir}\`) — invariants: \`${s.invariantTool}\`, dead-code: \`${s.deadCodeTool}\``).join('\n')
@@ -10,7 +18,7 @@ function renderAgentsMap(projectName, stacks) {
   const checkLines = stacks.flatMap((s) => s.checks).length
     ? stacks
         .flatMap((s) => s.checks)
-        .map((c) => `- **${c.name}**: \`${c.cwd === '.' ? c.cmd : `cd ${c.cwd} && ${c.cmd}`}\``)
+        .map((c) => `- **${c.name}**: \`${c.cwd === '.' ? c.cmd : `cd ${shellQuote(c.cwd)} && ${c.cmd}`}\``)
         .join('\n')
     : '- Run `npx agent-rail verify` after configuring `agent-rail.json`';
 
@@ -39,15 +47,16 @@ ${checkLines}
 
 function renderCiWorkflow(stacks) {
   const jobs = [];
-  const hasGo = stacks.some((s) => s.id === 'go');
-  const nodeStacks = stacks.filter((s) => s.id === 'node');
+  const goDirs = stacks.filter((s) => s.id === 'go');
+  const nodeStacks = stacks.filter((s) => s.id === 'node' && s.checks.length > 0);
   const pyStacks = stacks.filter((s) => s.id === 'python');
   const rustStacks = stacks.filter((s) => s.id === 'rust');
+  const javaStacks = stacks.filter((s) => s.id === 'java-maven' || s.id === 'java-gradle');
 
-  if (hasGo) {
-    const goDirs = stacks.filter((s) => s.id === 'go');
+  if (goDirs.length > 0) {
+    const goVersionFile = goDirs[0].dir === '.' ? 'go.mod' : `${goDirs[0].dir}/go.mod`;
     const runLines = goDirs
-      .map((s) => (s.dir === '.' ? 'go vet ./... && go test -race -count=1 ./...' : `(cd ${s.dir} && go vet ./... && go test -race -count=1 ./...)`))
+      .map((s) => (s.dir === '.' ? 'go vet ./... && go test -race -count=1 ./...' : `(cd ${shellQuote(s.dir)} && go vet ./... && go test -race -count=1 ./...)`))
       .join('\n          ');
     jobs.push(`  go-guardrails:
     runs-on: ubuntu-latest
@@ -55,42 +64,62 @@ function renderCiWorkflow(stacks) {
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
-          go-version-file: ${goDirs[0].dir === '.' ? 'go.mod' : `${goDirs[0].dir}/go.mod`}
+          go-version-file: ${yamlQuote(goVersionFile)}
       - name: Go vet & race tests
         run: |
           ${runLines}`);
   }
 
   if (nodeStacks.length > 0) {
-    const useBun = nodeStacks.some((s) => s.packageManager === 'bun');
-    const usePnpm = nodeStacks.some((s) => s.packageManager === 'pnpm');
-    const setupStep = useBun
-      ? '      - uses: oven-sh/setup-bun@v2'
-      : usePnpm
-        ? '      - uses: pnpm/action-setup@v4\n      - uses: actions/setup-node@v4\n        with:\n          node-version: 22'
-        : '      - uses: actions/setup-node@v4\n        with:\n          node-version: 22';
-    const steps = nodeStacks
-      .map((s) => {
-        const installCmd = s.packageManager === 'bun' ? 'bun install --frozen-lockfile' : `${s.packageManager} install`;
-        const checkCmds = s.checks.map((c) => c.cmd).join(' && ') || 'echo "No scripts configured"';
-        return `      - name: Verify ${s.dir}
-        working-directory: ${s.dir}
-        run: |
-          ${installCmd}
-          ${checkCmds}`;
-      })
-      .join('\n');
+    const setupSteps = [];
+    const pms = new Set(nodeStacks.map((s) => s.packageManager));
+    if (pms.has('bun')) setupSteps.push('      - uses: oven-sh/setup-bun@v2');
+    if (pms.has('pnpm')) setupSteps.push('      - uses: pnpm/action-setup@v4');
+    if (pms.has('npm') || pms.has('pnpm') || pms.has('yarn')) {
+      setupSteps.push('      - uses: actions/setup-node@v4\n        with:\n          node-version: 22');
+    }
+
+    // Install once per unique (pm, lockfileDir)
+    const installedLockDirs = new Set();
+    const installSteps = [];
+    for (const s of nodeStacks) {
+      const lockDir = s.lockfileDir || s.dir;
+      const key = `${s.packageManager}:${lockDir}`;
+      if (installedLockDirs.has(key)) continue;
+      installedLockDirs.add(key);
+      const installCmd = s.packageManager === 'bun' ? 'bun install --frozen-lockfile' : `${s.packageManager} install`;
+      installSteps.push(`      - name: ${yamlQuote(`Install deps (${lockDir})`)}
+        working-directory: ${yamlQuote(lockDir)}
+        run: ${installCmd}`);
+    }
+
+    const checkSteps = nodeStacks.map((s) => {
+      const checkCmds = s.checks.map((c) => c.cmd).join(' && ');
+      return `      - name: ${yamlQuote(`Verify (${s.dir})`)}
+        working-directory: ${yamlQuote(s.dir)}
+        run: ${checkCmds}`;
+    });
+
     jobs.push(`  node-guardrails:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-${setupStep}
-${steps}`);
+${setupSteps.join('\n')}
+${installSteps.join('\n')}
+${checkSteps.join('\n')}`);
   }
 
   if (pyStacks.length > 0) {
     const steps = pyStacks
-      .map((s) => `      - name: Test ${s.dir}\n        working-directory: ${s.dir}\n        run: pytest`)
+      .map(
+        (s) => `      - name: ${yamlQuote(`Test (${s.dir})`)}
+        working-directory: ${yamlQuote(s.dir)}
+        run: |
+          python -m pip install --upgrade pip pytest
+          if [ -f requirements.txt ]; then pip install -r requirements.txt; fi
+          if [ -f pyproject.toml ]; then pip install -e . || true; fi
+          pytest`
+      )
       .join('\n');
     jobs.push(`  python-guardrails:
     runs-on: ubuntu-latest
@@ -104,12 +133,36 @@ ${steps}`);
 
   if (rustStacks.length > 0) {
     const steps = rustStacks
-      .map((s) => `      - name: Test ${s.dir}\n        working-directory: ${s.dir}\n        run: cargo test`)
+      .map(
+        (s) => `      - name: ${yamlQuote(`Test (${s.dir})`)}
+        working-directory: ${yamlQuote(s.dir)}
+        run: cargo test`
+      )
       .join('\n');
     jobs.push(`  rust-guardrails:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+${steps}`);
+  }
+
+  if (javaStacks.length > 0) {
+    const steps = javaStacks
+      .map((s) => {
+        const cmd = s.id === 'java-maven' ? 'mvn -B -q test' : 'if [ -x ./gradlew ]; then ./gradlew test; else gradle test; fi';
+        return `      - name: ${yamlQuote(`Test (${s.dir})`)}
+        working-directory: ${yamlQuote(s.dir)}
+        run: ${cmd}`;
+      })
+      .join('\n');
+    jobs.push(`  java-guardrails:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
 ${steps}`);
   }
 
@@ -150,7 +203,6 @@ export function initProject(projectDir, { force = false, withCi = true } = {}) {
   const written = [];
   const skipped = [];
 
-  // 1. agent-rail.json
   const configPath = path.join(rootAbs, 'agent-rail.json');
   const configObj = {
     version: 1,
@@ -165,7 +217,6 @@ export function initProject(projectDir, { force = false, withCi = true } = {}) {
     skipped.push('agent-rail.json');
   }
 
-  // 2. AGENTS.md (open cross-agent standard)
   const agentsPath = path.join(rootAbs, 'AGENTS.md');
   if (!fs.existsSync(agentsPath) || force) {
     fs.writeFileSync(agentsPath, renderAgentsMap(projectName, stacks), 'utf8');
@@ -174,7 +225,6 @@ export function initProject(projectDir, { force = false, withCi = true } = {}) {
     skipped.push('AGENTS.md');
   }
 
-  // 3. Optional GitHub CI workflow
   if (withCi) {
     const ciDir = path.join(rootAbs, '.github', 'workflows');
     const ciPath = path.join(ciDir, 'agent-rail-ci.yml');
